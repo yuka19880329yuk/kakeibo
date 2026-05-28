@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>家計簿</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;700&family=Bebas+Neue&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0f0f14; color: #e8e4dc; font-family: 'Noto Sans JP', sans-serif; min-height: 100vh; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: #1a1a24; }
+    ::-webkit-scrollbar-thumb { background: #ff4d4d44; border-radius: 2px; }
+    .row-item { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid #ffffff0a; }
+    .row-item:last-child { border-bottom: none; }
+    @keyframes fadeIn { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+    .fade-in { animation: fadeIn .35s ease both; }
+    select option { background: #1a1a24; }
+    button { font-family: 'Noto Sans JP', sans-serif; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useCallback, useMemo } = React;
+
+    const CATEGORIES = {
+      食費:       { keywords: ["カレー","ラーメン","寿司","スーパー","コンビニ","マクドナルド","吉野家","松屋","すき家","サイゼ","焼肉","ファミマ","セブン","ローソン","ライフ","イオン","西友","食堂","弁当","定食","カフェ","スタバ","ドトール","コーヒー","レストラン","居酒屋","うどん","そば","ピザ","バーガー","アピタ","バロー","成城石井","フードコート","業務スーパー","ヨークベニマル","ベイシア","マルエツ","食品"], color: "#FF6B6B", emoji: "🍱" },
+      交通:       { keywords: ["タクシー","電車","バス","新幹線","JR","メトロ","地下鉄","交通","駐車","ガソリン","IC","SUICA","Suica","Pasmo","ENEOS","出光","ガソリンスタンド","名鉄","近鉄","阪急","東武","小田急","京急","西武","コスモ石油","出光興産","エネオス"], color: "#4ECDC4", emoji: "🚃" },
+      ショッピング: { keywords: ["ユニクロ","GU","ZARA","Amazon","楽天","服","ファッション","靴","バッグ","洋服","ドン・キホーテ","ドンキ","ヨドバシ","ビックカメラ","家電","無印","ニトリ","IKEA","東急ハンズ","ハンズ","ロフト","コドモン","dreametech","Rentio","ららぽーと","ららぽ","イオンモール","くらしのマーケット"], color: "#45B7D1", emoji: "🛍️" },
+      娯楽:       { keywords: ["映画","カラオケ","ゲーム","ジム","スポーツ","温泉","銭湯","旅行","ホテル","ライブ","コンサート","遊園地","Netflix","Spotify","Amazon Prime"], color: "#96CEB4", emoji: "🎮" },
+      医療:       { keywords: ["病院","薬局","クリニック","ドラッグ","マツキヨ","ウエルシア","調剤","歯科","眼科","内科","スギ薬局","スギドラッグ","カワチ薬品","サンドラッグ","ツルハ","コクミン"], color: "#FFEAA7", emoji: "💊" },
+      美容:       { keywords: ["美容院","理髪","ヘアカット","ネイル","エステ","コスメ","化粧","サロン"], color: "#DDA0DD", emoji: "💄" },
+      光熱費:     { keywords: ["電気","ガス","水道","電力","東京電力","関西電力","東京ガス","大阪ガス","中部電力","九州電力"], color: "#F7DC6F", emoji: "💡" },
+      通信:       { keywords: ["ドコモ","au","ソフトバンク","楽天モバイル","NTT","インターネット","光回線"], color: "#AED6F1", emoji: "📱" },
+      その他:     { keywords: [], color: "#B8B8B8", emoji: "📦" },
+    };
+
+    function categorize(name) {
+      if (!name) return "その他";
+      for (const [cat, { keywords }] of Object.entries(CATEGORIES)) {
+        if (cat === "その他") continue;
+        if (keywords.some(k => name.includes(k))) return cat;
+      }
+      return "その他";
+    }
+
+    function parseAmount(str) {
+      if (!str) return 0;
+      const n = parseInt(String(str).replace(/[,，\s円¥]/g, ""), 10);
+      return isNaN(n) ? 0 : Math.abs(n);
+    }
+
+    function formatYen(n) { return "¥" + n.toLocaleString("ja-JP"); }
+
+    function isPayPayCSV(headers) {
+      return headers.some(h => h.includes("出金金額")) && headers.some(h => h.includes("取引先"));
+    }
+
+    function isSaisonCSV(text) {
+      return text.trimStart().startsWith("カード名称");
+    }
+
+    function preprocessSaisonCSV(text) {
+      const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+      const headerIdx = lines.findIndex(l => l.startsWith("利用日"));
+      if (headerIdx === -1) return null;
+      return lines.slice(headerIdx).join("\n");
+    }
+
+    function parseSaisonCSV(text, sourceName, onDone) {
+      const body = preprocessSaisonCSV(text);
+      if (!body) return;
+      Papa.parse(body, {
+        header: true, skipEmptyLines: true,
+        complete: ({ data }) => {
+          const rows = data.flatMap((r, i) => {
+            const amt = parseAmount(r["利用金額"]);
+            if (!amt) return [];
+            return [{ id: Date.now() + i, date: (r["利用日"] || "").trim().slice(0, 10).replace(/\//g, "-"), amount: amt, shop: (r["ご利用店名及び商品名"] || r["店名"] || "不明").trim(), category: categorize((r["ご利用店名及び商品名"] || "").trim()), source: sourceName }];
+          });
+          onDone(rows);
+        }
+      });
+    }
+
+    function guessMapping(headers) {
+      const lower = headers.map(h => h.toLowerCase());
+      const find = (hints) => headers.find((h, i) => hints.some(d => lower[i].includes(d.toLowerCase()))) || "";
+      return {
+        date:   find(["日付","date","利用日","取引日","決済日","ご利用日"]),
+        amount: find(["金額","amount","出金","利用金額","ご利用金額","支払","円"]),
+        shop:   find(["取引先","店名","shop","merchant","利用先","加盟店","内容","摘要","ご利用先"]),
+      };
+    }
+
+    const PAYPAY_SAMPLE = `取引日,出金金額（円）,入金金額（円）,海外出金金額,通貨,変換レート（円）,利用国,取引内容,取引先,取引方法,支払い区分,利用者,取引番号
+2024/06/15 12:34,980,,,,,,支払い,スターバックス 渋谷店,PayPay残高,一回払い,本人,100001
+2024/06/14 19:22,1200,,,,,,支払い,吉野家 新宿店,PayPay残高,一回払い,本人,100002
+2024/06/13 09:15,210,,,,,,支払い,セブンイレブン,PayPay残高,一回払い,本人,100003
+2024/06/12 20:45,2800,,,,,,支払い,焼肉 大将,PayPay残高,一回払い,本人,100004
+2024/06/11 15:30,3500,,,,,,支払い,ユニクロ 池袋,PayPay残高,一回払い,本人,100005`;
+
+    const CARD_SAMPLE = `利用日,利用金額,利用先,支払区分
+2024/06/15,1500,東京電力,1回払い
+2024/06/14,8800,JALホテルズ,1回払い
+2024/06/13,320,ローソン 渋谷,1回払い
+2024/06/12,12000,Amazon.co.jp,1回払い
+2024/06/11,5500,東京ガス,1回払い`;
+
+    function MappingScreen({ headers, onConfirm, onBack }) {
+      const guessed = useMemo(() => guessMapping(headers), [headers]);
+      const [mapping, setMapping] = useState(guessed);
+      const set = (field, val) => setMapping(m => ({ ...m, [field]: val }));
+      const ready = mapping.date && mapping.amount && mapping.shop;
+      const sel = { width: "100%", background: "#0f0f14", color: "#e8e4dc", border: "1px solid #ffffff18", borderRadius: 10, padding: "10px 12px", fontSize: 13, outline: "none", cursor: "pointer" };
+      return (
+        <div className="fade-in">
+          <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 16 }}>列の設定</div>
+          <div style={{ fontSize: 11, color: "#555", background: "#1a1a24", borderRadius: 10, padding: "10px 14px", marginBottom: 16, overflowX: "auto", whiteSpace: "nowrap" }}>
+            {headers.join("　|　")}
+          </div>
+          {[{ f: "date", label: "📅 日付の列" }, { f: "amount", label: "💴 金額の列" }, { f: "shop", label: "🏪 店名・内容の列" }].map(({ f, label }) => (
+            <div key={f} style={{ marginBottom: 16 }}>
+              <div style={{ fontSize: 12, color: "#aaa", marginBottom: 8 }}>{label}</div>
+              <select value={mapping[f]} onChange={e => set(f, e.target.value)} style={sel}>
+                <option value="">-- 選択してください --</option>
+                {headers.map(h => <option key={h} value={h}>{h}</option>)}
+              </select>
+            </div>
+          ))}
+          <div style={{ display: "flex", gap: 10, marginTop: 24 }}>
+            <button onClick={onBack} style={{ flex: 1, background: "none", border: "1px solid #ffffff18", color: "#888", padding: "12px", borderRadius: 12, cursor: "pointer", fontSize: 13 }}>戻る</button>
+            <button onClick={() => ready && onConfirm(mapping)} disabled={!ready} style={{ flex: 2, background: ready ? "#ff4d4d" : "#333", color: ready ? "#fff" : "#666", border: "none", padding: "12px", borderRadius: 12, cursor: ready ? "pointer" : "default", fontSize: 13, fontWeight: 700 }}>この設定で読み込む</button>
+          </div>
+        </div>
+      );
+    }
+
+    function App() {
+      const [step, setStep] = useState("upload");
+      const [dragging, setDragging] = useState(false);
+      const [rawData, setRawData] = useState({ headers: [], rows: [] });
+      const [transactions, setTransactions] = useState([]);
+      const [sources, setSources] = useState([]);
+      const [selectedMonth, setSelectedMonth] = useState(null);
+      const [catFilter, setCatFilter] = useState(null);
+      const [sourceFilter, setSourceFilter] = useState(null);
+
+      const addRows = (rows, sourceName) => {
+        if (!rows.length) return;
+        setTransactions(prev => [...prev, ...rows]);
+        setSources(prev => {
+          const ex = prev.find(s => s.name === sourceName);
+          if (ex) return prev.map(s => s.name === sourceName ? { ...s, count: s.count + rows.length } : s);
+          return [...prev, { name: sourceName, count: rows.length }];
+        });
+        setStep("dashboard");
+      };
+
+      const parseAndLoad = (text, sourceName) => {
+        const cleaned = text.replace(/^\uFEFF/, "");
+        if (isSaisonCSV(cleaned)) {
+          parseSaisonCSV(cleaned, sourceName, rows => addRows(rows, sourceName));
+          return;
+        }
+        Papa.parse(cleaned, {
+          header: true, skipEmptyLines: true,
+          complete: (result) => {
+            if (!result.data.length) return;
+            const headers = result.meta.fields || [];
+            if (isPayPayCSV(headers)) {
+              const rows = result.data.filter(r => parseAmount(r["出金金額（円）"]) > 0).map((r, i) => ({
+                id: Date.now() + i,
+                date: (r["取引日"] || "").slice(0, 10).replace(/\//g, "-"),
+                amount: parseAmount(r["出金金額（円）"]),
+                shop: r["取引先"] || r["取引内容"] || "不明",
+                category: categorize(r["取引先"] || ""),
+                source: sourceName,
+              }));
+              addRows(rows, sourceName);
+            } else {
+              setRawData({ headers, rows: result.data, sourceName });
+              setStep("mapping");
+            }
+          }
+        });
+      };
+
+      const handleMapping = (mapping) => {
+        const { rows, sourceName } = rawData;
+        const parsed = rows.flatMap((r, i) => {
+          const amount = parseAmount(r[mapping.amount]);
+          if (!amount) return [];
+          return [{ id: Date.now() + i, date: (r[mapping.date] || "").slice(0, 10).replace(/\//g, "-"), amount, shop: r[mapping.shop] || "不明", category: categorize(r[mapping.shop] || ""), source: sourceName }];
+        });
+        addRows(parsed, sourceName);
+      };
+
+      const handleFile = useCallback((file) => {
+        const sourceName = file.name.replace(".csv", "");
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const bytes = new Uint8Array(e.target.result);
+          const isUtf8Bom = bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
+          if (isUtf8Bom) { parseAndLoad(new TextDecoder("utf-8").decode(bytes), sourceName); return; }
+          const sjisText = new TextDecoder("shift-jis").decode(bytes);
+          const bad = (sjisText.match(/\uFFFD/g) || []).length;
+          parseAndLoad(bad < 5 ? sjisText : new TextDecoder("utf-8").decode(bytes), sourceName);
+        };
+        reader.readAsArrayBuffer(file);
+      }, []);
+
+      const openFile = () => {
+        const i = document.createElement("input");
+        i.type = "file"; i.accept = ".csv";
+        i.onchange = e => handleFile(e.target.files[0]);
+        i.click();
+      };
+
+      const filtered = useMemo(() => transactions.filter(t => {
+        if (selectedMonth && !t.date.startsWith(selectedMonth)) return false;
+        if (catFilter && t.category !== catFilter) return false;
+        if (sourceFilter && t.source !== sourceFilter) return false;
+        return true;
+      }), [transactions, selectedMonth, catFilter, sourceFilter]);
+
+      const totalSpend = filtered.reduce((s, t) => s + t.amount, 0);
+
+      const months = useMemo(() => {
+        const set = new Set(transactions.map(t => t.date.slice(0, 7)));
+        return [...set].sort().reverse();
+      }, [transactions]);
+
+      const byCategory = useMemo(() => {
+        const map = {};
+        filtered.forEach(t => { map[t.category] = (map[t.category] || 0) + t.amount; });
+        return Object.entries(map).sort((a, b) => b[1] - a[1]);
+      }, [filtered]);
+
+      const maxCat = byCategory[0]?.[1] || 1;
+
+      const pill = (active, color = "#ff4d4d") => ({
+        padding: "6px 14px", borderRadius: 100, cursor: "pointer", fontSize: 12,
+        border: `1px solid ${active ? color : "transparent"}`,
+        background: active ? color + "22" : "#1a1a24",
+        color: active ? color : "#888", whiteSpace: "nowrap",
+        fontFamily: "'Noto Sans JP', sans-serif",
+      });
+
+      const card = { background: "#1a1a24", borderRadius: 20, padding: "18px 20px", marginBottom: 16 };
+
+      return (
+        <div>
+          {/* Header */}
+          <div style={{ padding: "20px 20px 14px", borderBottom: "1px solid #ffffff0a", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+              <span style={{ fontFamily: "'Bebas Neue'", fontSize: 28, color: "#ff4d4d", letterSpacing: 2 }}>KAKEIBO</span>
+              <span style={{ fontSize: 12, color: "#555", fontWeight: 300 }}>CSV家計簿</span>
+            </div>
+            {step === "dashboard" && (
+              <button onClick={openFile} style={{ background: "#ff4d4d22", border: "1px solid #ff4d4d44", color: "#ff4d4d", padding: "7px 14px", borderRadius: 100, cursor: "pointer", fontSize: 12 }}>
+                ＋ CSV追加
+              </button>
+            )}
+          </div>
+
+          <div style={{ padding: "20px", maxWidth: 640, margin: "0 auto" }}>
+
+            {/* UPLOAD */}
+            {step === "upload" && (
+              <div className="fade-in">
+                <p style={{ color: "#666", fontSize: 13, marginBottom: 20, lineHeight: 1.9 }}>
+                  PayPay・クレジットカード等のCSVをドロップして読み込めます。<br/>
+                  セゾンカードのCSVも自動認識します。
+                </p>
+                <div
+                  onDragOver={e => { e.preventDefault(); setDragging(true); }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={e => { e.preventDefault(); setDragging(false); handleFile(e.dataTransfer.files[0]); }}
+                  onClick={openFile}
+                  style={{ border: `2px dashed ${dragging ? "#ff4d4d" : "#ff4d4d44"}`, borderRadius: 16, padding: "48px 24px", textAlign: "center", cursor: "pointer", background: dragging ? "#ff4d4d0a" : "#1a1a2488", transition: "all .2s" }}
+                >
+                  <div style={{ fontSize: 40, marginBottom: 12 }}>📂</div>
+                  <div style={{ fontWeight: 700, marginBottom: 6 }}>CSVをドロップ</div>
+                  <div style={{ color: "#666", fontSize: 12 }}>PayPay・セゾン・その他クレカ 何でもOK</div>
+                </div>
+                <div style={{ marginTop: 24, display: "flex", gap: 10 }}>
+                  <button onClick={() => parseAndLoad(PAYPAY_SAMPLE, "PayPay（サンプル）")} style={{ flex: 1, background: "none", border: "1px solid #ff4d4d44", color: "#ff4d4d", padding: "10px", borderRadius: 12, cursor: "pointer", fontSize: 12 }}>PayPayサンプル</button>
+                  <button onClick={() => parseAndLoad(CARD_SAMPLE, "クレカ（サンプル）")} style={{ flex: 1, background: "none", border: "1px solid #45b7d144", color: "#45b7d1", padding: "10px", borderRadius: 12, cursor: "pointer", fontSize: 12 }}>クレカサンプル</button>
+                </div>
+              </div>
+            )}
+
+            {/* MAPPING */}
+            {step === "mapping" && (
+              <MappingScreen headers={rawData.headers} onConfirm={handleMapping} onBack={() => setStep("upload")} />
+            )}
+
+            {/* DASHBOARD */}
+            {step === "dashboard" && (
+              <div className="fade-in">
+                {/* Total */}
+                <div style={{ ...card, position: "relative", overflow: "hidden" }}>
+                  <div style={{ position: "absolute", top: -30, right: -30, width: 140, height: 140, background: "#ff4d4d07", borderRadius: "50%" }} />
+                  <div style={{ fontSize: 11, color: "#666", marginBottom: 4 }}>{selectedMonth ? selectedMonth.replace("-", "年") + "月" : "全期間"} 合計支出</div>
+                  <div style={{ fontFamily: "'Bebas Neue'", fontSize: 42, color: "#ff4d4d", letterSpacing: 1 }}>{formatYen(totalSpend)}</div>
+                  <div style={{ fontSize: 11, color: "#555", marginTop: 2 }}>{filtered.length}件の取引</div>
+                </div>
+
+                {/* Source filter */}
+                {sources.length > 1 && (
+                  <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 14, paddingBottom: 2 }}>
+                    <button style={pill(!sourceFilter)} onClick={() => setSourceFilter(null)}>すべて</button>
+                    {sources.map(s => (
+                      <button key={s.name} style={pill(sourceFilter === s.name)} onClick={() => setSourceFilter(sourceFilter === s.name ? null : s.name)}>
+                        {s.name} ({s.count})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Month filter */}
+                {months.length > 1 && (
+                  <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 16, paddingBottom: 2 }}>
+                    <button style={pill(!selectedMonth)} onClick={() => setSelectedMonth(null)}>全期間</button>
+                    {months.map(m => (
+                      <button key={m} style={pill(selectedMonth === m)} onClick={() => setSelectedMonth(selectedMonth === m ? null : m)}>
+                        {m.replace("-", "/")}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Categories */}
+                <div style={card}>
+                  <div style={{ fontSize: 11, color: "#555", marginBottom: 14 }}>カテゴリ別</div>
+                  {byCategory.map(([cat, amount]) => {
+                    const cfg = CATEGORIES[cat];
+                    const pct = Math.round((amount / totalSpend) * 100);
+                    const active = catFilter === cat;
+                    return (
+                      <div key={cat} style={{ marginBottom: 12, cursor: "pointer" }} onClick={() => setCatFilter(active ? null : cat)}>
+                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5 }}>
+                          <span style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+                            <span>{cfg.emoji}</span>
+                            <span style={{ color: active ? cfg.color : "#ccc" }}>{cat}</span>
+                            <span style={{ fontSize: 10, color: "#444" }}>{pct}%</span>
+                          </span>
+                          <span style={{ fontSize: 13, fontWeight: 700, color: active ? cfg.color : "#e8e4dc" }}>{formatYen(amount)}</span>
+                        </div>
+                        <div style={{ height: 3, background: "#ffffff08", borderRadius: 2, overflow: "hidden" }}>
+                          <div style={{ height: "100%", width: `${(amount / maxCat) * 100}%`, background: cfg.color, borderRadius: 2, opacity: active ? 1 : 0.55, transition: "width .6s ease" }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {catFilter && <button onClick={() => setCatFilter(null)} style={{ marginTop: 6, background: "none", border: "none", color: "#ff4d4d", fontSize: 11, cursor: "pointer" }}>✕ フィルター解除</button>}
+                </div>
+
+                {/* Transactions */}
+                <div style={card}>
+                  <div style={{ fontSize: 11, color: "#555", marginBottom: 4 }}>取引一覧 {catFilter ? `（${catFilter}）` : ""}</div>
+                  <div style={{ maxHeight: 380, overflowY: "auto" }}>
+                    {filtered.slice(0, 200).map(t => {
+                      const cfg = CATEGORIES[t.category];
+                      return (
+                        <div key={t.id} className="row-item">
+                          <div style={{ width: 34, height: 34, background: cfg.color + "20", borderRadius: 9, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, flexShrink: 0 }}>
+                            {cfg.emoji}
+                          </div>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.shop}</div>
+                            <div style={{ fontSize: 10, color: "#444", marginTop: 1, display: "flex", gap: 6 }}>
+                              <span>{t.date}</span>
+                              {sources.length > 1 && <span style={{ color: "#333" }}>· {t.source}</span>}
+                            </div>
+                          </div>
+                          <div style={{ fontSize: 14, fontWeight: 700, color: cfg.color, flexShrink: 0 }}>{formatYen(t.amount)}</div>
+                        </div>
+                      );
+                    })}
+                    {filtered.length === 0 && <div style={{ textAlign: "center", color: "#444", padding: "24px 0", fontSize: 13 }}>該当する取引がありません</div>}
+                    {filtered.length > 200 && <div style={{ textAlign: "center", fontSize: 11, color: "#444", paddingTop: 12 }}>他{filtered.length - 200}件</div>}
+                  </div>
+                </div>
+
+                <div style={{ textAlign: "center", paddingBottom: 20 }}>
+                  <button onClick={() => { setStep("upload"); setTransactions([]); setSources([]); setSelectedMonth(null); setCatFilter(null); setSourceFilter(null); }}
+                    style={{ background: "none", border: "1px solid #ffffff0a", color: "#444", padding: "8px 20px", borderRadius: 100, cursor: "pointer", fontSize: 11 }}>
+                    最初からやり直す
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
